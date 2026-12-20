@@ -1,0 +1,7 @@
+Manifest.toml
+Manifest-v*.toml
+*.jl.cov
+*.jl.mem
+.ipynb_checkpoints/
+/examples/data/*
+!/examples/data/README.md

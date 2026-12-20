@@ -1,0 +1,63 @@
+name: Julia
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+env:
+  JULIA_LOAD_PATH: "@:@stdlib"
+
+jobs:
+  package:
+    name: Core / Julia ${{ matrix.julia }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        julia: ['1.10', '1']
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia }}
+      - uses: julia-actions/cache@v2
+      - name: Run core tests without the examples environment
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+      - name: Verify downstream installation and dependency isolation
+        shell: julia --color=yes {0}
+        run: |
+          using Pkg
+          Pkg.activate(; temp=true)
+          Pkg.develop(path=pwd())
+          using RecWalk
+          @assert all(p -> p.name ∉ ("MAT", "HDF5"), values(Pkg.dependencies()))
+          @assert kstep(fit([1 0], zeros(2, 2)), 1; k=1) == [0.01, 0.0]
+
+  yahoo:
+    name: Yahoo / Julia ${{ matrix.julia }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        julia: ['1.10', '1']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia }}
+      - uses: julia-actions/cache@v2
+      - run: julia examples/setup.jl
+      - name: Verify the pinned data and ranking metrics
+        run: julia --project=examples -t 2 test/integration/yahoo.jl ${{ matrix.julia == '1' && '--full' || '' }}
+
+  benchmark:
+    name: Benchmark smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v2
+      - run: julia --project=benchmark -e 'using Pkg; Pkg.develop(path="."); Pkg.instantiate()'
+      - run: julia --project=benchmark benchmark/benchmarks.jl --smoke

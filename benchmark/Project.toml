@@ -1,0 +1,13 @@
+[deps]
+BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+RecWalk = "3d6fa64d-3ba8-42ed-982e-2cf0d1b12e11"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+
+[sources]
+RecWalk = {path = ".."}
+
+[compat]
+BenchmarkTools = "1"
+RecWalk = "0.1"
+julia = "1.10"

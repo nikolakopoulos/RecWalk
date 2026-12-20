@@ -3,7 +3,7 @@ module RecWalk
 using LinearAlgebra
 using SparseArrays
 
-export fit, kstep, pagerank, read_item_model, ranking_metrics
+export fit, kstep, pagerank, PageRankSolver, read_item_model, ranking_metrics
 
 """A sparse row-stochastic transition matrix with users first, then items."""
 struct Model
@@ -123,6 +123,9 @@ function pagerank(model::Model, user::Integer; eta::Real=0.7, tol::Real=1e-12,
     end
     error("PageRank did not converge in $maxiter iterations")
 end
+
+include("batch.jl")
+include("pagerank.jl")
 
 """
     read_item_model(path, nitems)

@@ -1,6 +1,6 @@
 # Yahoo example data
 
-The [Yahoo script](../yahoo.jl) reads the original split and SLIM model from [commit 99c3ba8](https://github.com/nikolakopoulos/RecWalk/tree/99c3ba836fe324e0a928ccaff114fe7bd705a19b). The core package, unit tests, notebook and benchmarks run without these files.
+The [Yahoo script](../yahoo.jl) and [Yahoo benchmark](../../benchmark/yahoo.jl) read the original split and SLIM model from [commit 99c3ba8](https://github.com/nikolakopoulos/RecWalk/tree/99c3ba836fe324e0a928ccaff114fe7bd705a19b). The core package, unit tests, notebook and synthetic benchmarks run without these files.
 
 On first use, Julia fetches an archive of that commit and caches it as a [lazy artifact](https://pkgdocs.julialang.org/v1/artifacts/). [Artifacts.toml](../../Artifacts.toml) pins the archive checksum and unpacked tree. Only the data files are read. The [loader](../data.jl) also verifies the SHA-256 of each file, including local copies.
 

@@ -1,0 +1,458 @@
+% Build from the repository root with pdfLaTeX or latexmk. See docs/development.md.
+% All artwork and references are in this file. No data files or shell escape needed.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=26mm,top=27mm,bottom=25mm,headheight=24pt,headsep=13pt,footskip=30pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext}
+\usepackage[semibold]{sourcesans}
+\usepackage[scaled=0.93]{inconsolata}
+\usepackage{amsmath}
+\usepackage{newtxmath}
+\usepackage{microtype}
+\usepackage{booktabs,tabularx,fancyhdr,titlesec}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage{fancyvrb}
+\usepackage{hyperref}
+
+\definecolor{Ink}{HTML}{172E42}
+\definecolor{Teal}{HTML}{006F6A}
+\definecolor{Slate}{HTML}{496278}
+\definecolor{Pale}{HTML}{E4F2EF}
+\definecolor{Rule}{HTML}{B7C8CF}
+\definecolor{Rust}{HTML}{9E471F}
+\hypersetup{colorlinks=true,linkcolor=Teal,citecolor=Teal,urlcolor=Teal,
+ pdftitle={Efficient batch scoring in RecWalk},
+ pdfsubject={Sparse K-step propagation and reusable personalized PageRank solves},
+ pdfkeywords={RecWalk, recommendation, sparse matrices, PageRank, Julia}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\sffamily\bfseries\color{Ink}RecWalk\quad
+  {\color{Teal}\small\textls[95]{TECHNICAL REPORT}}}
+\fancyhead[R]{\sffamily\small\color{Slate}Julia implementation\enspace / \enspace December 2026}
+\fancyfoot[L]{\sffamily\small\color{Slate}Efficient batch scoring in RecWalk}
+\fancyfoot[R]{\sffamily\color{Teal}\bfseries\thepage}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{Rule}\leaders\hrule height .5pt\hfill}}
+\renewcommand{\footrulewidth}{0pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 0.7pt minus 0.5pt}
+\setlength{\emergencystretch}{1.2em}
+\linespread{1.07}
+\raggedbottom
+\titleformat{\section}{\sffamily\bfseries\color{Ink}\fontsize{23}{26}\selectfont}
+  {\color{Teal}\thesection}{10pt}{}
+\titleformat{\subsection}{\sffamily\bfseries\color{Teal}\fontsize{14}{16}\selectfont}
+  {}{0pt}{}
+\titlespacing*{\section}{0pt}{0pt}{7pt}
+\titlespacing*{\subsection}{0pt}{10pt}{1pt}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\nnz}{\operatorname{nnz}}
+\newcommand{\one}{\mathbf{1}}
+\newcommand{\lbl}[1]{{\sffamily\bfseries\color{Teal}#1}}
+\newcommand{\note}[2]{\par\begingroup\small\sffamily\color{Slate}%
+  \textbf{\color{Ink}#1}\enspace #2\par\endgroup}
+\newcommand{\where}[1]{\par\vfill{\color{Rule}\hrule height .5pt}\vspace{4pt}%
+  {\small\sffamily\color{Slate}\textbf{Implementation}\enspace #1\par}}
+\newcommand{\tablefont}{\small\sffamily\renewcommand{\arraystretch}{1.16}}
+\newcommand{\fighdr}[1]{{\small\sffamily\bfseries\color{Ink}#1}}
+\newcommand{\blockstart}{\par\smallskip\noindent\begin{minipage}{\linewidth}\centering}
+\newcommand{\blockend}{\end{minipage}\par}
+\newcommand{\rwref}{\href{https://doi.org/10.1145/3289600.3291016}{Nikolakopoulos and Karypis (2019)}}
+\begin{document}
+\color{Ink}
+\pdfbookmark[1]{Overview}{overview}
+{\sffamily\bfseries\fontsize{30}{34}\selectfont Efficient batch scoring in RecWalk\par}
+{\sffamily\large\color{Teal}Sparse walk propagation and reusable PageRank solves\par}
+\medskip
+
+\lbl{Abstract.}
+RecWalk scores items by following paths from a user through a graph of users and
+items. When many users share a graph, repeating the same traversal for each user
+is expensive. We describe two ways to share work without changing the scoring
+equations. A seven-step walk processes eight requests together and restricts only
+the final step to requested items. Personalized PageRank eliminates the user
+variables, factors an item system once and solves it in blocks. On the supplied
+Yahoo split, batching gave a \textbf{5.77-fold speedup} for seven-step scoring over a
+threaded loop of individual queries. All 730,700 sampled scores agreed exactly
+in that comparison.
+
+\blockstart
+\begin{tikzpicture}[x=1pt,y=1pt,font=\sffamily\small,inner sep=0pt]
+  \node[anchor=west,font=\sffamily\bfseries] at (0,79) {Seven-step scoring time};
+  \node[anchor=west,font=\sffamily\bfseries] at (231,79) {Cumulative allocation};
+  \draw[Rule] (216,0) -- (216,88);
+  \foreach \x in {0,231} {
+    \node[anchor=west,text=Slate] at (\x,58) {Individual calls};
+    \node[anchor=west,text=Teal] at (\x,21) {Batched};
+    \fill[Slate] (\x,36) rectangle ++(196,11);
+  }
+  \fill[Teal] (0,0) rectangle ++(33.98,11);
+  \fill[Teal] (231,0) rectangle ++(4.06,11);
+  \node[anchor=east] at (196,58) {17.431 s};
+  \node[anchor=east] at (196,21) {3.022 s};
+  \node[anchor=east] at (427,58) {1,576.8 MiB};
+  \node[anchor=east] at (427,21) {32.6 MiB};
+\end{tikzpicture}
+\blockend
+\note{Figure 1.}{Medians of three warmed runs on one Apple M4. Each panel starts at zero and
+uses its own scale. Allocated bytes accumulate over a call and do not measure peak memory.}
+
+\subsection*{The two scoring problems}
+Let $n$ users precede $m$ items in a graph of $N=n+m$ nodes. The nonnegative
+interaction matrix $R$ gives user histories. The item model $W$ assigns weights
+to outgoing item links. Write $\mathcal{R}(A)$ for row normalization, leaving an
+empty row zero. With $d=\max_i\sum_j W_{ij}>0$, define
+\begin{equation}
+ M_I=W/d+\operatorname{diag}(\one-W\one/d), \qquad
+ P=\begin{bmatrix}
+ (1-\alpha)I_n & \alpha\mathcal{R}(R)\\
+ \alpha\mathcal{R}(R^\top) & (1-\alpha)M_I
+ \end{bmatrix}.
+ \label{eq:P}
+\end{equation}
+For $d=0$, set $M_I=I_m$. At any node without interactions, add the unused
+crossing probability $\alpha$ to its diagonal. Each row of $P$ then sums to one.
+
+For user $u$, let $e_u$ be the corresponding basis vector. In column notation
+the two scoring rules of \rwref, equations 9 and 10, are
+\begin{equation}
+  x_K=(P^\top)^K e_u,\qquad
+  z=(1-\eta)e_u+\eta P^\top z,\quad 0\leq\eta<1.
+  \label{eq:score}
+\end{equation}
+The score for item $i$ is coordinate $n+i$. The crossing probability $\alpha$
+controls which edges the walk follows. The continuation probability $\eta$
+controls how often PageRank restarts at the user.
+
+\subsection*{When to share work}
+Use the batch walk when several requests share $P$ and $K$. For PageRank,
+reuse a factorization only while both $P$ and $\eta$ stay fixed. A catalog of
+$m$ items requires roughly $8m^2$ bytes for dense factors alone. If that
+matrix would be too large, use the sparse iterative method. Sections~1--2
+analyze walk propagation, Sections~3--4 derive the solver, and Section~5
+gives the evaluation protocol.
+
+\where{\code{src/RecWalk.jl} builds $P$ and implements both single-user references.}
+
+\newpage
+\section{Seven steps, three kinds of work}
+For a block of $b\leq 8$ requests, stack the starting rows $e_{u_j}^{\top}$ in
+$X_0\in\mathbb{R}^{b\times N}$. The entire block follows $X_{t+1}=X_t P$.
+Each row evolves independently. The states that must be read or written
+change as the walk progresses.
+
+\blockstart
+\begin{tikzpicture}[x=1pt,y=1pt,font=\small\sffamily,inner sep=0pt]
+  \foreach \x/\k in {10/1,64/2,131/3,185/4,239/5,293/6,378/7} {
+    \ifnum\k<3 \def\shade{Teal}\else
+      \ifnum\k<7 \def\shade{Slate}\else \def\shade{Rust}\fi\fi
+    \fill[\shade] (\x,47) rectangle ++(40,26);
+    \node[white,font=\bfseries\sffamily] at (\x+20,60) {\k};
+  }
+  \foreach \s/\e in {52/62,106/129,173/183,227/237,281/291,335/376} {
+    \draw[Rule,line width=.85pt,-{Stealth[length=3pt]}] (\s,60) -- (\e,60);
+  }
+  \node[text=Teal,font=\sffamily\bfseries] at (57,30) {Sparse start};
+  \node[text=Slate,font=\sffamily\bfseries] at (232,30) {Shared propagation};
+  \node[text=Rust,font=\sffamily\bfseries] at (391,30) {Readout};
+  \node at (57,13) {Reachable paths};
+  \node at (232,13) {All nodes, eight requests per block};
+  \node at (391,13) {Candidates};
+\end{tikzpicture}
+\blockend
+\note{Figure 2.}{The schedule for $K=7$. Numbers denote transitions. Intermediate nodes
+remain eligible even when they are absent from every candidate list.}
+
+\subsection*{Steps 1 and 2 \enspace Follow outgoing edges}
+The fitted matrix uses compressed sparse column storage. Its transpose, built
+once per batch call, gives direct access to outgoing edges. At step one, only
+row $u_j$ contributes. At step two the probability at $v$ is
+\begin{equation}
+  (X_2)_{jv}=\sum_{a:\,P_{u_j a}>0} P_{u_j a}P_{av}.
+  \label{eq:start}
+\end{equation}
+The implementation follows the two hops and accumulates their
+products directly into $X_2$. It never constructs $P^2$. A zero-step request
+returns zero item scores. Walks of length one or two read their output from
+the corresponding initial state.
+
+\subsection*{Steps 3 to 6 \enspace Share the graph traversal}
+Julia stores each column of $X_t$ contiguously. The eight values at source
+$a$ can therefore share the row index and weight of an edge $a\to v$.
+The update for a destination is
+\begin{equation}
+ X_{t+1}[:,v]=\sum_{a:\,P_{av}>0} X_t[:,a]\,P_{av}.
+ \label{eq:middle}
+\end{equation}
+A fixed-width tuple lets the compiler vectorize across requests while visiting
+sources in order. Each worker task owns two buffers and swaps them after
+each step. Tasks write disjoint output columns. A partial block pads unused
+rows with zeros and writes only the requested columns.
+
+\subsection*{Step 7 \enspace Restrict the destinations}
+Let $C_{\ell j}$ be the $\ell$th requested item for user $u_j$. The returned
+matrix has one column per request. For any $K\geq 3$ the final operation is
+\begin{equation}
+ Y_{\ell j} = X_{K-1}[j,:]\,P[:,\,n+C_{\ell j}].
+ \label{eq:last}
+\end{equation}
+This is exactly the selected entry of $X_{K-1}P$. Omitting other destinations
+cannot alter it. Earlier filtering could erase a path $u\to a\to b\to c$
+when only $c$ is requested. Without a candidate matrix the last step computes
+every item column. Repeated items retain their positions.
+
+\where{\code{src/batch.jl} contains \code{\_start\_block!},
+\code{\_advance!} and \code{\_final\_candidates!}.}
+
+
+\newpage
+\section{Counting sparse edge visits}
+A sparse edge visit reads one stored graph entry in a propagation loop. An
+eight-request update counts as one visit, though it can perform eight
+multiply-adds. The counts below follow the algorithm. Actual memory traffic
+also depends on the cache and the hardware.
+
+\subsection*{A cost model for candidate queries}
+Let $E=\nnz(P)$, let $q$ be the request count, and let each request have $r$
+candidates. Write $h=\lceil q/8\rceil$, and denote the outgoing and incoming
+degrees of a node by $d^+$ and $d^-$. For $K\geq 3$, define
+\begin{align}
+ V_1 &= \sum_{j=1}^q d^+(u_j), &
+ V_2 &= \sum_{j=1}^q \sum_{a:\,P_{u_j a}>0}d^+(a),\label{eq:v12}\\
+ V_{\rm mid} &= (K-3)hE, &
+ V_{\rm last} &= \sum_{j=1}^q\sum_{\ell=1}^r d^-(n+C_{\ell j}).
+ \label{eq:vmid}
+\end{align}
+The total is the sum of the four terms. The threaded reference performs
+$KqE$ visits because each single-user multiplication scans the whole matrix.
+For full-catalog batches replace $V_{\rm last}$ by
+$h\sum_{i=1}^m d^-(n+i)$, since item columns can then share the last pass.
+
+\subsection*{Worked example on the Yahoo split}
+With $N=10{,}619$ and $E=904{,}758$, the $7{,}307$ users form $914$ blocks. Here $K=7$ and $r=100$.
+
+\blockstart
+\tablefont
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+\textbf{Stage} & \textbf{Edge visits} & \textbf{Multiplications per visit}\\
+\midrule
+Step 1, starting row & 404,745 & Read only\\
+Step 2, reachable sources & 240,522,219 & 1\\
+Steps 3--6, shared passes & 3,307,795,248 & 8\\
+Step 7, selected columns & 108,764,275 & 1\\
+\midrule
+\textbf{Batched total} & \textbf{3,657,486,487} & \\
+Threaded individual calls & 46,277,466,942 & 1\\
+\bottomrule
+\end{tabular*}
+\blockend
+\note{Table 1.}{Counts from the fitted matrix and actual candidate lists at $\alpha=0.005$.
+The counts exclude validation, transpose construction, buffer initialization and output writes.}
+
+Batching reduces visits by a factor of $12.65$, but the kernel still performs
+$26.81$ billion scalar multiplications, including padded rows. Users with
+many high-degree neighbors increase $V_2$. Repeated candidates increase
+$V_{\rm last}$.
+
+\subsection*{What the batch keeps in memory}
+A shared sparse transpose costs $O(N+E)$ time and storage. With $t$ active
+tasks, two eight-row buffers per task require at most $16tN$ doubles.
+The output takes another $rq$ doubles. On Yahoo, ten tasks use about
+$13.0$ MiB of walk buffers. The transpose and output add about $13.9$ and
+$5.6$ MiB. A single-user call avoids the transpose.
+
+\where{\code{examples/yahoo.jl} supplies $P$ and $C$ through \code{yahoo\_inputs(nothing)}.}
+
+\newpage
+\section{Eliminating users from PageRank}
+For a fixed graph and continuation probability, only the restart vector
+changes between requests. The earlier Yahoo script already exploited this
+structure. The current solver makes the factors reusable across calls and
+bounds the size of the dense solve buffer.
+
+\subsection*{From a joint system to an item system}
+Partition $P$ into user and item blocks $U$ and $I$ as in~\eqref{eq:P}.
+Let $f_u\in\mathbb{R}^n$ select user $u$ within the user block and let
+$D=I_n-\eta P_{UU}$. The fixed point in~\eqref{eq:score} gives
+\begin{equation}
+ \begin{bmatrix}
+ D^\top & -\eta P_{IU}^\top\\
+ -\eta P_{UI}^\top & I_m-\eta P_{II}^\top
+ \end{bmatrix}
+ \begin{bmatrix}z_U\\z_I\end{bmatrix}
+ =
+ \begin{bmatrix}(1-\eta)f_u\\0\end{bmatrix}.
+ \label{eq:joint}
+\end{equation}
+Every user-to-user transition is a self-loop. Thus $D$ is diagonal, and
+$D_{uu}=1-\eta P_{uu}\geq 1-\eta>0$. The first row gives
+$z_U=D^{-\top}[(1-\eta)f_u+\eta P_{IU}^\top z_I]$. Substituting this
+expression into the second row yields
+\begin{align}
+ B &= D^{-1}\eta P_{UI}\in\mathbb{R}^{n\times m}, &
+ S &= I_m-\eta(P_{II}+P_{IU}B), \label{eq:schur}
+\end{align}
+\begin{equation}
+ \boxed{\quad S^\top z_I=(1-\eta)B^\top f_u.\quad}
+ \label{eq:solve}
+\end{equation}
+Here $S$ is the Schur complement of the user block in $I-\eta P$.
+The code scales rows to obtain $B$, factors $S$ with pivoted LU, and
+solves with the transposed factors. It never forms a dense inverse.
+
+\subsection*{Why the reduced solve is well defined}
+A row of $P_{UI}$ sums to $1-P_{uu}$. Consequently $B$ is nonnegative and
+\begin{equation}
+ (B\one)_u=\frac{\eta(1-P_{uu})}{1-\eta P_{uu}}\leq\eta.
+\end{equation}
+Set $T=P_{II}+P_{IU}B$. Then $T\one\leq P_{II}\one+P_{IU}\one=\one$,
+so $\|\eta T\|_\infty\leq\eta<1$. The Neumann series for $S^{-1}$ converges
+and $\|S^{-1}\|_\infty\leq 1/(1-\eta)$. This proves uniqueness in exact
+arithmetic. It does not assume a symmetric item model. When $\eta=0$ or
+$P_{UI}$ has no edges, all item scores vanish and the solver skips LU.
+
+\subsection*{The independent sparse reference}
+The single-user method iterates the PageRank update in~\eqref{eq:score}. Its update contracts the
+$\ell_1$ distance by at most $\eta$. If $\delta$ is the $\ell_1$ difference
+between the last two iterates, the remaining error is at most
+$\eta\delta/(1-\eta)$ in exact arithmetic. The stopping test requires
+$\delta\leq (1-\eta)\,\mathrm{tol}$. As $\eta$ approaches one, iteration
+can slow and the inverse norm bound becomes less informative.
+
+\subsection*{A two-node check}
+Consider one user and one item connected only to each other. At each step
+the walk switches nodes with probability $\alpha$. If $p$ is the stationary
+item mass, then $p=\eta[\alpha(1-p)+(1-\alpha)p]$. Thus
+$p=\eta\alpha/(1-\eta+2\eta\alpha)$. With $\alpha=0.2$ and $\eta=0.7$,
+equation~\eqref{eq:solve} gives the same $7/29$. The remaining mass stays with the user.
+
+\where{\code{src/pagerank.jl} contains the factorization. The scalar method in
+\code{src/RecWalk.jl} uses sparse iteration with a default tolerance of $10^{-12}$.}
+
+
+\newpage
+\section{Reusing the factorization}
+For $q$ requests, the matrix $S$ in~\eqref{eq:schur} is identical for all
+columns. The right-hand side depends only on the starting user. The solver
+stores the factors for later batches, even when the starting users change.
+
+\subsection*{Assemble once}
+The constructor accumulates the interaction term directly into a dense
+$m\times m$ buffer using sparse outer products,
+\begin{equation}
+ P_{IU}B=\sum_{u=1}^n P_{IU}[:,u]\, B[u,:].
+\end{equation}
+For a user with $d_u$ interacting items, the corresponding update touches
+$d_u^2$ item pairs when the two cross blocks have matching support.
+The Yahoo histories produce $46{,}085{,}248$ such pairs. The constructor adds
+$P_{II}$, scales the buffer by $-\eta$, adds the identity and factors it
+in place. It also stores $(1-\eta)B^\top$ in sparse columns indexed by user.
+
+The outer products cost $O(\sum_u d_u^2)$ work. Dense LU costs $O(m^3)$
+and retains $O(m^2)$ entries. Each additional right-hand side requires
+$O(m^2)$ work for the triangular solves. This approach pays off only if the
+catalog fits in memory and enough queries share the setup cost.
+
+\subsection*{Solve in blocks}
+Let $s$ be the maximum number of simultaneous right-hand sides. For
+candidate queries, the temporary buffer holds $m\min(s,q)$ doubles and
+the output holds $rq$. Each block solves for \emph{all} items before
+gathering requested rows. Restricting the system to candidate items would
+remove paths through other items. A full-catalog query instead solves
+directly in the $m\times q$ output.
+
+\blockstart
+\begin{tikzpicture}[x=1pt,y=1pt,inner sep=0pt,font=\sffamily\small]
+  \foreach \y/\name/\len/\size/\shade in {
+    69/All right-hand sides/224/184.64/Slate,
+    48/Dense LU factors/101.53/83.69/Slate,
+    27/256 right-hand sides/7.85/6.47/Teal,
+    6/Sampled output/6.76/5.57/Teal} {
+    \node[anchor=west] at (0,\y) {\name};
+    \fill[\shade] (126,\y-5) rectangle ++(\len,10);
+    \node[anchor=east] at (427,\y) {\size\ MiB};
+  }
+  \draw[Rule] (126,0) -- (126,76);
+\end{tikzpicture}
+\blockend
+\note{Figure 3.}{Sizes of individual double-precision arrays on Yahoo. The first and third rows
+are alternative right-hand sides. The bars exclude sparse data, pivots and library workspace.}
+
+\subsection*{Using the two batch methods}
+For a vector \code{users} and an integer matrix \code{ids} of item IDs, row $i$
+of output column $j$ corresponds to \code{ids[i,j]} for \code{users[j]}.
+\begin{Verbatim}[fontsize=\small]
+walk = kstep(model, users; k=7, candidates=ids)
+solver = PageRankSolver(model; eta=0.7)
+pr = pagerank(solver, users; candidates=ids, blocksize=256)
+\end{Verbatim}
+\where{Keep \code{solver} for later requests. The block size controls temporary storage.
+It does not change the dimension of the factors.}
+
+\newpage
+\section{Evidence and reproducibility}
+The experiment uses the repository's Yahoo split and supplied SLIM item model.
+The training graph has 7,307 users, 3,312 items and 397,438 interactions.
+Each user has one held-out target and 99 sampled alternatives. We use
+$\alpha=0.005$, $K=7$ and $\eta=0.7$.
+
+\subsection*{Timing protocol}
+The benchmark ran on an Apple M4 with Julia 1.12.6, ten Julia threads and
+four OpenBLAS threads. Each operation ran once for warm-up and three more
+times for measurement. Table~2 gives separate medians for elapsed time and
+cumulative Julia allocation. Input loading, graph fitting, explicit garbage
+collection before samples and result verification are outside the timers.
+
+\blockstart
+\tablefont
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+\textbf{Operation} & \textbf{Time (s)} & \textbf{Allocated (MiB)}\\
+\midrule
+Seven steps, threaded individual calls & 17.431 & 1,576.8\\
+Seven steps, batched including transpose & 3.022 & 32.6\\
+PageRank, solver construction & 0.672 & 96.0\\
+PageRank, scoring with existing factors & 2.692 & 12.5\\
+\bottomrule
+\end{tabular*}
+\blockend
+\note{Table 2.}{Both walk paths return the same $100\times7{,}307$ matrix. PageRank construction
+and scoring are separate operations. The benchmark times the current PageRank solver only.}
+
+\subsection*{Agreement and limits}
+The target rank is one plus the number of alternatives scoring at least as
+high. We check exact ranks, including misses at cutoff ten, alongside an
+absolute score tolerance of $10^{-12}$. The batched walk matched all 730,700
+scores and all 7,307 target ranks exactly. The PageRank benchmark checks the
+first 16 users against sparse iteration. All 16 ranks agreed and the largest
+absolute discrepancy was $5.02\times10^{-16}$.
+
+A separate comparison with the full dense solve from revision
+\href{https://github.com/nikolakopoulos/RecWalk/commit/ae45fe5a3b5c24e2db2ba12061a8e16eab62c6ff}{\code{ae45fe5}}
+matched every sampled PageRank score and rank. This comparison checks
+equivalence with the former implementation. The 16-user test checks an
+independent algorithm. Neither observation guarantees identical rounding
+on other machines. Small batches, larger candidate sets and different
+thread settings can change the timing advantage.
+
+\subsection*{Repeat the measurements}
+Run these commands from the repository root. The first evaluation verifies
+the frozen inputs. Check the BLAS thread count in the benchmark header.
+\begin{Verbatim}[fontsize=\small]
+julia examples/setup.jl
+julia --project=examples -t 10 test/integration/yahoo.jl --full
+julia --project=examples -t 10 benchmark/yahoo.jl all
+\end{Verbatim}
+
+\note{Source identification.}{For the measured version, the short Git blob IDs of
+\code{src/batch.jl}, \code{src/pagerank.jl} and \code{benchmark/yahoo.jl} are
+\code{0120bd87}, \code{cee59bd4} and \code{c24ecc3f}, respectively.}
+
+\par\vfill{\color{Rule}\hrule height .5pt}\vspace{4pt}
+{\small\sffamily\color{Slate}
+\textbf{Reference}\enspace A.\ N.\ Nikolakopoulos and G.\ Karypis.
+\href{https://doi.org/10.1145/3289600.3291016}{RecWalk: Nearly Uncoupled Random Walks for Top-$N$ Recommendation}.
+WSDM 2019, pp.~150--158.
+\href{https://github.com/nikolakopoulos/RecWalk}{RecWalk Julia repository}.\par}
+\end{document}

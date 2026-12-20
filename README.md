@@ -1,6 +1,6 @@
 # RecWalk · Nearly Uncoupled Random Walks for Top-N Recommendation
 
-[Paper (PDF)](https://nikolako.net/papers/ACM_WSDM2019_RecWalk.pdf) · [WSDM 2019](https://doi.org/10.1145/3289600.3291016) · [Method](docs/method.md) · [Notebook](examples/walkthrough.ipynb) · [Benchmarks](benchmark/README.md) · [Cite](#citation)
+[Paper (PDF)](https://nikolako.net/papers/ACM_WSDM2019_RecWalk.pdf) · [WSDM 2019](https://doi.org/10.1145/3289600.3291016) · [Method](docs/method.md) · [Technical report (PDF)](output/pdf/recwalk-optimizations.pdf) · [Notebook](examples/walkthrough.ipynb) · [Benchmarks](benchmark/README.md) · [Cite](#citation)
 
 RecWalk turns an item-to-item model into a personalized recommender. A walk starts at a user, visits items from their history and follows links to related items. By controlling how often the walk crosses between users and items, RecWalk can explore beyond immediate neighbors while retaining the influence of the starting user.
 
@@ -43,13 +43,39 @@ For PageRank, replace the scoring line with `scores = pagerank(model, user; eta=
 
 The [interactive walkthrough](examples/walkthrough.ipynb) follows these five items step by step and explores what changes with cosine similarity. Open it with a Julia kernel. It requires no external data.
 
+### Score several users
+
+Pass a vector of user IDs to score a batch. Each column of the result belongs to one request, in order. Omit `candidates` for all items, or pass a matrix with one column of item IDs per request. The following example continues with the five-item model above.
+
+```julia
+users = [1, 2]
+candidates = [3 2
+              4 4
+              5 5]
+walk = kstep(model, users; k=7, candidates)
+@assert walk[:, 1] ≈ kstep(model, 1)[[3, 4, 5]]
+
+solver = PageRankSolver(model; eta=0.7)
+pr = pagerank(solver, users; candidates)
+@assert pr[:, 2] ≈ pagerank(model, 2)[[2, 4, 5]]
+```
+
+The matrix entry `walk[i, j]` scores `candidates[i, j]` for `users[j]`. Duplicate IDs keep their positions. K-step scoring shares graph traversals across requests and uses Julia threads when available. Pass `threaded=false` if an outer loop already schedules the work.
+
+**Choose PageRank by catalog size and workload.** For occasional requests or large catalogs, `pagerank(model, user)` uses sparse iteration. For many requests on a fixed model with a modest catalog, build `PageRankSolver` once and reuse it. With `m` items the dense factors alone take about `8m²` bytes. Changing the model or `eta` requires a new solver. See the [method guide](docs/method.md) for memory costs and the equations.
+
+The six-page report [*Efficient batch scoring in RecWalk*](output/pdf/recwalk-optimizations.pdf) derives both algorithms, counts sparse edge visits and explains the Yahoo measurements. The [LaTeX source](docs/recwalk-optimizations.tex) includes all figures and references.
+
 ## API
 
 | Function | Purpose |
 | --- | --- |
 | `fit(R, W; alpha=0.01)` | Build a sparse transition matrix. At each step, the walk crosses the user–item graph with probability `alpha`. |
 | `kstep(model, user; k=7)` | Return the item probabilities after exactly `k` steps. |
+| `kstep(model, users; k=7, candidates=nothing, threaded=true)` | Score a vector of users in blocks of eight. |
 | `pagerank(model, user; eta=0.7)` | Return stationary item probabilities for a walk that restarts at the user with probability `1 - eta`. |
+| `PageRankSolver(model; eta=0.7)` | Factor the item system once for repeated PageRank queries. |
+| `pagerank(solver, users; candidates=nothing, blocksize=256)` | Solve a batch in blocks. Use `pagerank(solver, user)` for a single vector. |
 | `read_item_model(path, nitems)` | Load a sparse item model. Each line holds pairs of one-based column IDs and weights. Blank lines preserve empty rows. |
 | `ranking_metrics(scores, candidates; topn=10)` | Evaluate a single held-out target, placed first in the list of candidate IDs. Return hit, reciprocal rank and NDCG. |
 
@@ -82,7 +108,7 @@ The full run evaluates 7,307 users and 3,312 items. The table reports results on
 
 `yahoo.mat` contains the training matrix, one held-out item per user and 99 sampled unseen alternatives. `example.model` contains the SLIM weights. HR is the fraction of targets in the top 10. ARHR averages reciprocal ranks. NDCG discounts a hit by the logarithm of its rank plus one. Ties count against the target, and misses contribute zero. The [PerDif example](https://github.com/nikolakopoulos/Personalized-Diffusions) uses a different candidate set and item model, so its scores are not directly comparable.
 
-For a single user, `pagerank` uses sparse matrix-vector products. The full Yahoo run solves a smaller system over the 3,312 items and reuses the factorization across users. That shortcut needs a dense item matrix. For larger catalogs use the sparse per-user API.
+The Yahoo example requests only the 100 candidate scores for each user. The 3,312 items fit comfortably in a dense PageRank factorization of about 84 MiB. Solving 256 users at a time keeps the right-hand side below 6.5 MiB.
 
 ## Tests and benchmarks
 
@@ -98,7 +124,13 @@ The [unit tests](test/runtests.jl) check transition probabilities, both scoring 
 julia --project=examples -t auto test/integration/yahoo.jl --full
 ```
 
-Omit `--full` for a 100-user check. The [benchmark suite](benchmark/README.md) measures time and allocations on synthetic graphs of increasing size. See the [development guide](docs/development.md) for the package layout, automated checks and release instructions.
+Omit `--full` for a 100-user check. To compare the threaded single-user loop and batch implementation on the same Yahoo requests, run
+
+```sh
+julia --project=examples -t auto benchmark/yahoo.jl 512
+```
+
+Use `all` in place of `512` to check the complete split. The [benchmark guide](benchmark/README.md) explains the correctness checks, PageRank setup and solve timings, and the separate synthetic scaling suite. See the [development guide](docs/development.md) for the package layout, automated checks and release instructions.
 
 ## Citation
 

@@ -17,7 +17,7 @@ end
 
 @testset "Batch PageRank matches the sparse solver" begin
     model = fit([1 1 0; 1 0 1; 0 0 0], [0 1 0; 1 0 2; 0 3 0]; alpha=0.3)
-    scores = yahoo_pagerank(model, 3)
+    scores = pagerank(PageRankSolver(model), 1:3; blocksize=2)
     for u in 1:3
         @test scores[:, u] ≈ pagerank(model, u) atol=1e-12
     end

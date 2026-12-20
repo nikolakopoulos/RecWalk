@@ -5,17 +5,30 @@ All commands below assume the repository root as the working directory. Use a se
 | Area | Code | Check |
 | --- | --- | --- |
 | Core API | [src/RecWalk.jl](../src/RecWalk.jl) | `julia --project=. -e 'using Pkg; Pkg.test()'` |
+| Batch scoring | [K-step](../src/batch.jl) and [PageRank](../src/pagerank.jl) | `julia --project=. -t 4 test/runtests.jl` includes the [batch tests](../test/batch.jl). |
 | Teaching example | [examples/walkthrough.ipynb](../examples/walkthrough.ipynb) | Restart the Julia kernel and run all cells. |
 | Yahoo experiment | [examples/yahoo.jl](../examples/yahoo.jl) | `julia examples/setup.jl` followed by `julia --project=examples -t auto test/integration/yahoo.jl --full` |
-| Performance | [benchmark/benchmarks.jl](../benchmark/benchmarks.jl) | Follow the [benchmark instructions](../benchmark/README.md). |
+| Performance | [Synthetic graphs](../benchmark/benchmarks.jl) and [Yahoo](../benchmark/yahoo.jl) | Follow the [benchmark instructions](../benchmark/README.md). |
 
 ## Changing the algorithm
 
-Keep all scoring logic independent of MAT, Jupyter and the Yahoo data. The five exported functions form the public API. Use `fit` to build a model and treat `model.P` and `model.nusers` as read-only. The names defined in the root [include.jl](../include.jl) preserve legacy scripts. Use that file only in a scope where you have not already imported the `RecWalk` module under the same name.
+Keep all scoring logic independent of MAT, Jupyter and the Yahoo data. The exported functions and `PageRankSolver` form the public API. Use `fit` to build a model and treat `model.P`, `model.nusers` and the solver's factors as read-only. The names defined in the root [include.jl](../include.jl) preserve legacy scripts. Use that file only in a scope where you have not already imported the `RecWalk` module under the same name.
 
 For changes to the walk, add a small graph with a known result to [the core tests](../test/runtests.jl). Check the result against the [equations](method.md) independently of the sparse implementation. Use the integration suite to check the per-user and batch PageRank solvers. If ranking results change, identify the affected users and the cause before changing any reference values.
 
 For reproducible experiments, record the Git revision, Julia version, thread counts and the environment's generated `Manifest.toml`. The repository pins [input data](../examples/data/README.md) independently of the software environment. A full experiment includes both `examples/Project.toml` and the local `examples/Manifest.toml`.
+
+## Building the technical report
+
+The [LaTeX source](recwalk-optimizations.tex) contains its own figures, equations and references. Rebuild the [PDF](../output/pdf/recwalk-optimizations.pdf) from the repository root with a full TeX Live 2026 installation. No Julia installation, external images, dataset or shell escape is needed to typeset it.
+
+```sh
+mkdir -p tmp/pdfs output/pdf
+latexmk -pdf -halt-on-error -outdir=tmp/pdfs docs/recwalk-optimizations.tex
+cp tmp/pdfs/recwalk-optimizations.pdf output/pdf/
+```
+
+When reporting new timings, follow the [benchmark protocol](../benchmark/README.md) and update the hardware, sample counts, comparisons and file identifiers together. Use `git hash-object src/batch.jl src/pagerank.jl benchmark/yahoo.jl` to check the three source identifiers printed in the report.
 
 ## Release checks
 

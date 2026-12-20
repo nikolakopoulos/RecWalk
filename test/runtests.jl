@@ -79,6 +79,8 @@ end
     @test_throws ArgumentError ranking_metrics([1.0, Inf], [1, 2])
 end
 
+include("batch.jl")
+
 module LegacyExample
 using Test
 include("../include.jl")

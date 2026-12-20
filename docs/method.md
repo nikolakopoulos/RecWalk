@@ -8,7 +8,8 @@ Equations and algorithms refer to [RecWalk, WSDM 2019](https://nikolako.net/pape
 | How do we turn item weights into probabilities? | Equation 7 | [`item_transition`](../src/RecWalk.jl) |
 | What score does an item receive after exactly $K$ steps? | Equation 9, Algorithm 2 | [`kstep`](../src/RecWalk.jl) |
 | What score does it receive with restarts? | Equation 10, Algorithm 3 | [`pagerank`](../src/RecWalk.jl) |
-| How can we evaluate every Yahoo user with one factorization? | Implementation detail | [`yahoo_pagerank`](../examples/yahoo.jl) |
+| How can we share the sparse traversal across requests? | Equation 9 | [Batch `kstep`](../src/batch.jl) |
+| How can we reuse one factorization for many users? | Equation 10 | [`PageRankSolver`](../src/pagerank.jl) |
 
 ## The transition matrix
 
@@ -50,9 +51,21 @@ In the 1-norm, each update contracts differences by at most $\eta$. The stopping
 
 Both methods return one entry per item, in column order of $R$. Their sum may be less than one because some probability remains on users. Keep held-out targets out of $R$ and the data used to train $W$. Remove previously observed items before ranking.
 
-## Batch PageRank in the Yahoo example
+## K-step scoring in blocks
 
-For all 7,307 users, repeatedly applying the sparse solver is expensive. The [example](../examples/yahoo.jl) eliminates the diagonal user block of $I-\eta P$. With subscripts $U$ and $I$ denoting the user and item blocks, define
+For a derivation, a worked example of the traversal cost and the PageRank memory comparison, see [*Efficient batch scoring in RecWalk*](../output/pdf/recwalk-optimizations.pdf) ([LaTeX source](recwalk-optimizations.tex)).
+
+Each requested user starts a separate walk on the same graph. For a block of up to eight users, let $X_t$ hold the row distributions at time $t$. The [batch method](../src/batch.jl) uses the same recurrence $X_{t+1}=X_tP$. It stores the block's probabilities for each node in adjacent memory locations, so one traversal of an incoming edge updates the entire block.
+
+1. At step zero every item probability is zero. For positive lengths, a sparse transpose provides outgoing edges. The first step reads the starting user's row. The second step follows outgoing edges only from nodes reached by the first step.
+2. For intermediate steps, visit all stored edges in the original matrix, accumulating each destination from its sources in order. This retains paths through users and items outside the candidate list.
+3. For $K\geq 3$, a query for item $i$ needs only column $n+i$ of $P$ on the final step. Its score for request $j$ is $X_{K-1}[j,:]P[:,n+i]$. With no candidate matrix, evaluate every item column. Shorter walks already have the required scores after initialization.
+
+The method processes requests in their original order within each block. Worker tasks write disjoint output columns and reuse their own buffers. For $q$ requests with $r$ candidates each, returned scores require $qr$ doubles. The traversal uses a shared sparse transpose and at most two $8\times(n+m)$ buffers per active task. Use the scalar API for a single request when the extra transpose would be expensive.
+
+## Reusable PageRank solves
+
+For repeated queries at the same continuation probability, [`PageRankSolver`](../src/pagerank.jl) eliminates the diagonal user block of $I-\eta P$. With subscripts $U$ and $I$ denoting the user and item blocks, define
 
 $$
 B=(I_n-\eta P_{UU})^{-1}\eta P_{UI},
@@ -61,7 +74,11 @@ $$
 
 The columns of $X$ hold the item scores for all users. Solve $S^\top X=(1-\eta)B^\top$ by factoring $S$ once. The inverse in $B$ is just row scaling. The implementation never forms the full inverse of $I-\eta P$.
 
-For this split, $S$ is only $3312\times3312$. The batch solve needs $O(m^2+mn)$ dense storage, so large catalogs should use the sparse `pagerank` function. The [integration tests](../test/integration/yahoo.jl) compare the two implementations on a small graph and check the Yahoo rankings.
+The constructor accumulates $P_{IU}B$ directly into the factorization buffer, one sparse outer product per user. It stores the factors and the sparse columns of $(1-\eta)B^\top$. No dense matrix of all users' right-hand sides is needed. All-item queries solve directly in the output array. Candidate queries solve for all items in blocks and retain the requested rows for each user. Filtering earlier would change the linear system.
+
+The dense factorization needs $O(m^2)$ storage and $O(m^3)$ arithmetic. A candidate query for $q$ users with $r$ candidates per user and block size $b$ needs another $m\min(b,q)+rq$ doubles for the solve buffer and result. On Yahoo the dense factors occupy about 84 MiB. A block of 256 users needs 6.47 MiB of right-hand sides, compared with 184.6 MiB for all 7,307 users at once.
+
+Choose the sparse per-user `pagerank` function for large catalogs. The [batch tests](../test/batch.jl) compare both solvers against small dense references. The [integration tests](../test/integration/yahoo.jl) check the Yahoo rankings.
 
 ## Evaluating a held-out item
 

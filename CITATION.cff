@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use RecWalk, please cite the WSDM 2019 paper."
+title: RecWalk
+type: software
+authors:
+  - family-names: Nikolakopoulos
+    given-names: Athanasios N.
+repository-code: https://github.com/nikolakopoulos/RecWalk
+license: MIT
+preferred-citation:
+  type: conference-paper
+  title: "RecWalk: Nearly Uncoupled Random Walks for Top-N Recommendation"
+  authors:
+    - family-names: Nikolakopoulos
+      given-names: Athanasios N.
+    - family-names: Karypis
+      given-names: George
+  conference:
+    name: "Twelfth ACM International Conference on Web Search and Data Mining (WSDM)"
+  year: 2019
+  start: 150
+  end: 158
+  doi: 10.1145/3289600.3291016

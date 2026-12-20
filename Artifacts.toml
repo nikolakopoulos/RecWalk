@@ -1,0 +1,9 @@
+# Snapshot of the original 2019 example at the last pre-package commit.
+# Only the two data files are read. No Julia code from this archive runs.
+[yahoo]
+git-tree-sha1 = "494f8a8d8cabaa33e415cdcec6573486232a84da"
+lazy = true
+
+    [[yahoo.download]]
+    url = "https://codeload.github.com/nikolakopoulos/RecWalk/tar.gz/99c3ba836fe324e0a928ccaff114fe7bd705a19b"
+    sha256 = "242ddf467c0b1acb3e5727c04297c487bcd96a60c8e1b2db487d4ff5e04ce041"

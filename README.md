@@ -1,140 +1,192 @@
-# RecWalk · Nearly Uncoupled Random Walks for Top-N Recommendation
+# RecWalk
 
-[Paper (PDF)](https://nikolako.net/papers/ACM_WSDM2019_RecWalk.pdf) · [WSDM 2019](https://doi.org/10.1145/3289600.3291016) · [Method](docs/method.md) · [Technical report (PDF)](output/pdf/recwalk-optimizations.pdf) · [Notebook](examples/walkthrough.ipynb) · [Benchmarks](benchmark/README.md) · [Cite](#citation)
+**Nearly uncoupled random walks for top-N recommendation** · [Julia 1.10+](#julia) · [C11](#c11) · [MIT](LICENSE)
 
-RecWalk turns an item-to-item model into a personalized recommender. A walk starts at a user, visits items from their history and follows links to related items. By controlling how often the walk crosses between users and items, RecWalk can explore beyond immediate neighbors while retaining the influence of the starting user.
+[WSDM 2019 paper](https://nikolako.net/papers/ACM_WSDM2019_RecWalk.pdf) · [Method](docs/method.md) · [API](#api) · [Yahoo results](#reproduce-the-yahoo-example) · [Benchmarks](#tests-and-benchmarks) · [Technical report](output/pdf/recwalk-optimizations.pdf) · [Cite](#citation)
 
-The core package uses only Julia's `LinearAlgebra` and `SparseArrays` standard libraries. [K-step scoring and personalized PageRank](docs/method.md) share a single sparse transition matrix.
+RecWalk turns an item-to-item model into a personalized recommender. A walk starts at a user, visits items from their history and follows links to related items. A small crossing probability `alpha` lets the walk explore related items for several steps before returning to users.
+
+Both the [Julia package](src/RecWalk.jl) and the [standalone C11 library](c/README.md) support individual users, multithreaded batches and per-user candidate lists.
+
+- **K-step** returns the probability of being at each item after exactly `k` steps.
+- **Personalized PageRank** returns long-run item probabilities for a walk that restarts at the user with probability `1 - eta` at each step.
 
 ## Quick start
 
-From a checkout with Julia 1.10 or later, start Julia in the package environment.
+```sh
+git clone https://github.com/nikolakopoulos/RecWalk.git
+cd RecWalk
+```
+
+### Julia
+
+Start Julia 1.10+ from the repository root, then enter `using RecWalk`. The package uses only the `LinearAlgebra` and `SparseArrays` standard libraries.
 
 ```sh
-julia --project=.
+julia --project=. -t auto
 ```
 
-To use this checkout in a different Julia project, activate that project and run `import Pkg; Pkg.develop(path="/path/to/RecWalk")` once.
+### C11
 
-### Recommend unseen items
+The C library builds and runs without Julia. Use a C11 compiler, CMake 3.22+, POSIX threads and LAPACK with 32-bit integers.
 
-Each row of `R` is a user history. Each row of `W` gives outgoing weights from one item to the others. The example builds `W` from co-occurrence counts. Both matrices accept dense or sparse inputs with finite, nonnegative entries.
-
-```julia
-using RecWalk, LinearAlgebra
-
-R = [1 1 0 0 0
-     1 0 1 0 0
-     0 1 1 0 0
-     0 1 0 1 0
-     0 0 1 0 1]
-
-counts = R' * R
-W = counts - Diagonal(diag(counts))
-model = fit(R, W; alpha=0.2)
-
-user = 1
-scores = kstep(model, user; k=7)
-unseen = findall(iszero, R[user, :])
-sort(unseen; by=i -> scores[i], rev=true)  # [3, 4, 5]
+```sh
+cmake -S c -B build-c -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build build-c --parallel
+ctest --test-dir build-c --output-on-failure
 ```
 
-For PageRank, replace the scoring line with `scores = pagerank(model, user; eta=0.7)`. Both functions return scores for every item in the original column order. Remove items the user has already seen before selecting recommendations.
-
-The [interactive walkthrough](examples/walkthrough.ipynb) follows these five items step by step and explores what changes with cosine similarity. Open it with a Julia kernel. It requires no external data.
-
-### Score several users
-
-Pass a vector of user IDs to score a batch. Each column of the result belongs to one request, in order. Omit `candidates` for all items, or pass a matrix with one column of item IDs per request. The following example continues with the five-item model above.
-
-```julia
-users = [1, 2]
-candidates = [3 2
-              4 4
-              5 5]
-walk = kstep(model, users; k=7, candidates)
-@assert walk[:, 1] ≈ kstep(model, 1)[[3, 4, 5]]
-
-solver = PageRankSolver(model; eta=0.7)
-pr = pagerank(solver, users; candidates)
-@assert pr[:, 2] ≈ pagerank(model, 2)[[2, 4, 5]]
-```
-
-The matrix entry `walk[i, j]` scores `candidates[i, j]` for `users[j]`. Duplicate IDs keep their positions. K-step scoring shares graph traversals across requests and uses Julia threads when available. Pass `threaded=false` if an outer loop already schedules the work.
-
-**Choose PageRank by catalog size and workload.** For occasional requests or large catalogs, `pagerank(model, user)` uses sparse iteration. For many requests on a fixed model with a modest catalog, build `PageRankSolver` once and reuse it. With `m` items the dense factors alone take about `8m²` bytes. Changing the model or `eta` requires a new solver. See the [method guide](docs/method.md) for memory costs and the equations.
-
-The six-page report [*Efficient batch scoring in RecWalk*](output/pdf/recwalk-optimizations.pdf) derives both algorithms, counts sparse edge visits and explains the Yahoo measurements. The [LaTeX source](docs/recwalk-optimizations.tex) includes all figures and references.
+The [C guide](c/README.md) covers platform dependencies, static builds and linking with `RecWalk::recwalk`. The [public header](c/include/recwalk.h) documents input layouts, buffer ownership and return codes.
 
 ## API
 
-| Function | Purpose |
-| --- | --- |
-| `fit(R, W; alpha=0.01)` | Build a sparse transition matrix. At each step, the walk crosses the user–item graph with probability `alpha`. |
-| `kstep(model, user; k=7)` | Return the item probabilities after exactly `k` steps. |
-| `kstep(model, users; k=7, candidates=nothing, threaded=true)` | Score a vector of users in blocks of eight. |
-| `pagerank(model, user; eta=0.7)` | Return stationary item probabilities for a walk that restarts at the user with probability `1 - eta`. |
-| `PageRankSolver(model; eta=0.7)` | Factor the item system once for repeated PageRank queries. |
-| `pagerank(solver, users; candidates=nothing, blocksize=256)` | Solve a batch in blocks. Use `pagerank(solver, user)` for a single vector. |
-| `read_item_model(path, nitems)` | Load a sparse item model. Each line holds pairs of one-based column IDs and weights. Blank lines preserve empty rows. |
-| `ranking_metrics(scores, candidates; topn=10)` | Evaluate a single held-out target, placed first in the list of candidate IDs. Return hit, reciprocal rank and NDCG. |
+Supply two matrices with finite, nonnegative weights and the same item order. For offline evaluation, exclude held-out interactions from both.
 
-Inspect `model.P` to see the transition matrix. User nodes come first, followed by item nodes. The walk stays in place when it would cross from a node without interactions. The [source](src/RecWalk.jl) includes Julia docstrings for the public functions. The [compatibility file](include.jl) keeps the original helper names for scripts that use `include("include.jl")`.
+| Input | Dimensions | Meaning |
+| --- | --- | --- |
+| `R` | Users × items | `R[u, i]` is the interaction weight for user `u` and item `i`. |
+| `W` | Items × items | `W[i, j]` is the weight from item `i` to item `j`. |
+
+Julia accepts dense or sparse matrices and uses **one-based IDs**. C uses [compressed sparse columns](c/README.md#data-and-ownership) and **zero-based IDs** in memory.
+
+| Operation | Julia | C11 |
+| --- | --- | --- |
+| Build the [transition matrix](docs/method.md#the-transition-matrix) | `fit(R, W; alpha=0.01)` | `rw_fit` |
+| K-step for one user | `kstep(model, user; k=7)` | `rw_kstep` |
+| K-step for a batch | `kstep(model, users; k=7)` | `rw_kstep_batch` |
+| PageRank by sparse iteration | `pagerank(model, user; eta=0.7)` | `rw_pagerank` |
+| Factor the PageRank system | `PageRankSolver(model; eta=0.7)` | `rw_solver_create` |
+| Score with existing factors | `pagerank(solver, users)` | `rw_solve` |
+
+By default, scores follow the item order in `R`. Remove previously seen items before selecting the top N. In a batch, each column represents one request. Pass a `candidates` matrix of item IDs to return only those scores, preserving order and repeated IDs.
+
+**K-step** shares graph traversals across up to eight requests at a time. Set `threaded=false` in Julia or `workers=1` in C when an outer loop already schedules the work.
+
+**PageRank** can reuse a factorization while the model and `eta` stay fixed. The dense factors alone require about `8m²` bytes for `m` items. For large catalogs or occasional queries, use sparse iteration.
+
+<details>
+<summary>Model internals, evaluation and Julia compatibility</summary>
+
+- `model.P` in Julia and `rw_transition` in C expose the sparse transition matrix, with users first and items second. A node with no interactions keeps its crossing probability as a self-loop. See the [equations](docs/method.md).
+- `pagerank(solver, user)` returns one vector. For candidate queries, `pagerank(solver, users; candidates, blocksize=256)` and `rw_solve` solve for all items in blocks and return only the requested entries.
+- `read_item_model(path, nitems)` and `rw_read_item_model` read the original sparse item format. Each line holds pairs of **one-based** column IDs and weights. A blank line preserves an empty row.
+- `ranking_metrics(scores, candidates; topn=10)` and `rw_ranking_metrics` expect a full item score vector and a list of item IDs with the held-out target first. Both compute hit, reciprocal rank and NDCG.
+- To use the checkout in another Julia project, activate that project and run `import Pkg; Pkg.develop(path="/path/to/RecWalk")`. The [compatibility file](include.jl) preserves the original helper names. The original command `julia --project=. -t auto RecWalkExample.jl` still runs the full Yahoo example.
+
+</details>
 
 ## Reproduce the Yahoo example
 
-The [Yahoo script](examples/yahoo.jl) uses a separate Julia project for MAT and its dependencies. Run these commands from the repository root. The first evaluation fetches and verifies the [original split and SLIM model](examples/data/README.md), then caches the data for offline use.
+The [Julia evaluation script](examples/yahoo.jl) covers **7,307 users** and **3,312 items**. For each user, the script ranks one held-out item against 99 sampled alternatives. All metrics use a cutoff of 10. Ties count against the target.
+
+| Metric | SLIM | K-step | PageRank |
+| --- | ---: | ---: | ---: |
+| HR | 0.8729 | 0.8913 | **0.8920** |
+| ARHR | 0.5918 | **0.6108** | 0.6097 |
+| NDCG | 0.6597 | **0.6786** | 0.6779 |
+
+On this split, PageRank puts the target in the top 10 most often. The seven-step walk has the highest [average reciprocal hit rank and NDCG](docs/method.md#evaluating-a-held-out-item) at the same cutoff.
+
+Run these commands from the repository root. Setup installs MAT in a separate environment. The first evaluation downloads, verifies and caches the [original split and SLIM weights](examples/data/README.md).
 
 ```sh
 julia examples/setup.jl
-julia --project=examples -t auto examples/yahoo.jl 100
-```
-
-Expect hit rates of 0.84 for the base model, 0.86 for K-step and 0.87 for PageRank. This command scores only the first 100 users and retains the full training graph. Omit the limit to score everyone.
-
-```sh
 julia --project=examples -t auto examples/yahoo.jl
 ```
 
-For compatibility, `julia --project=. -t auto RecWalkExample.jl` still runs the full example, setting up the examples environment as needed.
+Append `100` to the second command for a quick check. The first 100 users give hit rates of 0.84 for SLIM, 0.86 for K-step and 0.87 for PageRank.
 
-The full run evaluates 7,307 users and 3,312 items. The table reports results on the supplied split with `alpha=0.005`, `k=7` and `eta=0.7`.
+<details>
+<summary>Experiment settings and full output</summary>
 
-| Method | HR@10 | ARHR@10 | NDCG@10 |
-| --- | ---: | ---: | ---: |
-| Base item model | 0.872862 | 0.591784 | 0.659665 |
-| RecWalk K-step | 0.891337 | 0.610782 | 0.678634 |
-| RecWalk PageRank | 0.892021 | 0.609711 | 0.677918 |
+Both RecWalk methods use the full training graph, the same SLIM weights and `alpha=0.005`. K-step uses `k=7` and PageRank uses `eta=0.7`.
 
-`yahoo.mat` contains the training matrix, one held-out item per user and 99 sampled unseen alternatives. `example.model` contains the SLIM weights. HR is the fraction of targets in the top 10. ARHR averages reciprocal ranks. NDCG discounts a hit by the logarithm of its rank plus one. Ties count against the target, and misses contribute zero. The [PerDif example](https://github.com/nikolakopoulos/Personalized-Diffusions) uses a different candidate set and item model, so its scores are not directly comparable.
+```text
+Yahoo: evaluating 7307 of 7307 users at cutoff 10
+Base Item Model    HR=0.872862  ARHR=0.591784  NDCG=0.659665
+RecWalk K-Step     HR=0.891337  ARHR=0.610782  NDCG=0.678634
+RecWalk PR         HR=0.892021  ARHR=0.609711  NDCG=0.677918
+```
 
-The Yahoo example requests only the 100 candidate scores for each user. The 3,312 items fit comfortably in a dense PageRank factorization of about 84 MiB. Solving 256 users at a time keeps the right-hand side below 6.5 MiB.
+The [PerDif example](https://github.com/nikolakopoulos/Personalized-Diffusions) uses a different candidate set and item model, so its results are not directly comparable.
+
+</details>
 
 ## Tests and benchmarks
 
-Run the core tests independently of the Yahoo data and external packages.
+### Julia and C on Yahoo
+
+On an Apple M4, **C cut seven-step scoring time by 9.4% with ten workers** and 2.5% with one. For PageRank, switching from OpenBLAS to Accelerate brought both implementations from about **2.7 seconds to 0.87 seconds**.
+
+| Batch scoring | Configuration | Julia | C11 |
+| --- | --- | ---: | ---: |
+| K-step | 1 worker | 6.760 s | 6.591 s |
+| K-step | 10 workers | 3.137 s | 2.841 s |
+| PageRank | OpenBLAS | 2.709 s | 2.673 s |
+| PageRank | Apple Accelerate | 0.873 s | 0.875 s |
+
+Times are medians of six paired runs after warm-up on the full Yahoo split with Julia 1.12.6 and Apple Clang 21. They exclude model construction and PageRank factorization. PageRank used four OpenBLAS threads or a requested limit of four for Accelerate.
+
+With the same numerical library, Julia and C matched exactly on **730,700 candidate scores** and **7,307 target ranks** per method. C caches the transposed graph, using about 13.9 MiB of extra memory on Yahoo. Julia builds it once per K-step batch.
+
+[Raw measurements](benchmark/results/) · [Benchmark protocol](benchmark/README.md#c-and-julia-on-yahoo) · [Technical report, pp. 7–9](output/pdf/recwalk-optimizations.pdf#page=7) · [LaTeX source](docs/recwalk-optimizations.tex)
+
+<details>
+<summary>Reproduce the comparison</summary>
+
+Run from the repository root with 64-bit Julia, its default OpenBLAS library and a C11 compiler. The [comparison driver](benchmark/compare_c.jl) builds a temporary C library so both paths use Julia's numerical backend. The [macOS instructions](benchmark/README.md#how-the-numerical-library-affects-pagerank-on-macos) cover Accelerate.
 
 ```sh
-julia --project=. -e 'using Pkg; Pkg.test()'
+julia examples/setup.jl
+RECWALK_SAMPLES=6 RECWALK_BLAS_THREADS=1 \
+  julia --startup-file=no --project=examples -t 1 benchmark/compare_c.jl all
+RECWALK_SAMPLES=6 RECWALK_BLAS_THREADS=4 \
+  julia --startup-file=no --project=examples -t 10 benchmark/compare_c.jl all
 ```
 
-The [unit tests](test/runtests.jl) check transition probabilities, both scoring methods against dense references, input parsing, ranking ties and compatibility helpers. After example setup, run the [integration tests](test/integration/yahoo.jl) to check the published example's inputs, the two PageRank solvers and the expected scores for the first 100 users and the full split.
+Replace `all` with `100` for a shorter run on the same training graph.
+
+</details>
+
+<details>
+<summary>Julia batching and memory allocation</summary>
+
+In a separate [Julia benchmark](benchmark/README.md#yahoo-batch-scoring), batching sped up seven-step scoring by **5.77×** over threaded single-user calls. All scores and target ranks agreed exactly.
+
+| Seven-step scoring | Median time | Allocated per run |
+| --- | ---: | ---: |
+| Threaded single-user calls | 17.431 s | 1,576.8 MiB |
+| Batched calls | 3.022 s | 32.6 MiB |
+
+Medians cover three runs after warm-up with Julia 1.12.6, 10 Julia threads and four OpenBLAS threads on an Apple M4. Allocation is cumulative. After setting up the examples environment, run `julia --project=examples -t 10 benchmark/yahoo.jl all`.
+
+</details>
+
+### Run the tests
+
+[![Julia CI](https://github.com/nikolakopoulos/RecWalk/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nikolakopoulos/RecWalk/actions/workflows/ci.yml) [![C11 CI](https://github.com/nikolakopoulos/RecWalk/actions/workflows/c.yml/badge.svg?branch=master)](https://github.com/nikolakopoulos/RecWalk/actions/workflows/c.yml)
+
+The [C tests](c/tests/test_recwalk.c), [Julia tests](test/runtests.jl) and [cross-language checks](test/c_api.jl) run without Yahoo data. Use the [C11 quick start](#c11) for CTest.
 
 ```sh
+# Julia package
+julia --project=. -e 'using Pkg; Pkg.test()'
+
+# Julia and C together, with a C11 compiler
+julia --project=. -t 2 test/c_api.jl
+
+# Full Yahoo regression after running julia examples/setup.jl
 julia --project=examples -t auto test/integration/yahoo.jl --full
 ```
 
-Omit `--full` for a 100-user check. To compare the threaded single-user loop and batch implementation on the same Yahoo requests, run
-
-```sh
-julia --project=examples -t auto benchmark/yahoo.jl 512
-```
-
-Use `all` in place of `512` to check the complete split. The [benchmark guide](benchmark/README.md) explains the correctness checks, PageRank setup and solve timings, and the separate synthetic scaling suite. See the [development guide](docs/development.md) for the package layout, automated checks and release instructions.
+[Yahoo regression tests](test/integration/yahoo.jl) · [Development guide](docs/development.md)
 
 ## Citation
 
 Athanasios N. Nikolakopoulos and George Karypis. [RecWalk: Nearly Uncoupled Random Walks for Top-N Recommendation](https://doi.org/10.1145/3289600.3291016). WSDM 2019, pp. 150–158.
+
+<details>
+<summary>BibTeX</summary>
 
 ```bibtex
 @inproceedings{RecWalk:2019,
@@ -147,4 +199,4 @@ Athanasios N. Nikolakopoulos and George Karypis. [RecWalk: Nearly Uncoupled Rand
 }
 ```
 
-[MIT License](LICENSE)
+</details>

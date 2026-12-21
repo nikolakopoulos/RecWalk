@@ -1,5 +1,17 @@
 name: RecWalk C
-on: [push, pull_request, workflow_dispatch]
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+
+# Only successive runs of the same workflow on the same PR share a group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

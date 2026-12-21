@@ -6,6 +6,7 @@ All commands below assume the repository root as the working directory. Use a se
 | --- | --- | --- |
 | Core API | [src/RecWalk.jl](../src/RecWalk.jl) | `julia --project=. -e 'using Pkg; Pkg.test()'` |
 | Batch scoring | [K-step](../src/batch.jl) and [PageRank](../src/pagerank.jl) | `julia --project=. -t 4 test/runtests.jl` includes the [batch tests](../test/batch.jl). |
+| C11 library | [C API and standalone build](../c/README.md) | Use CTest and the [Julia comparison suite](../test/c_api.jl). |
 | Teaching example | [examples/walkthrough.ipynb](../examples/walkthrough.ipynb) | Restart the Julia kernel and run all cells. |
 | Yahoo experiment | [examples/yahoo.jl](../examples/yahoo.jl) | `julia examples/setup.jl` followed by `julia --project=examples -t auto test/integration/yahoo.jl --full` |
 | Performance | [Synthetic graphs](../benchmark/benchmarks.jl) and [Yahoo](../benchmark/yahoo.jl) | Follow the [benchmark instructions](../benchmark/README.md). |
@@ -18,6 +19,12 @@ For changes to the walk, add a small graph with a known result to [the core test
 
 For reproducible experiments, record the Git revision, Julia version, thread counts and the environment's generated `Manifest.toml`. The repository pins [input data](../examples/data/README.md) independently of the software environment. A full experiment includes both `examples/Project.toml` and the local `examples/Manifest.toml`.
 
+## Checking the C implementation
+
+The [C workflow](../.github/workflows/c.yml) builds both shared and static libraries on macOS and Linux. It links an external CMake consumer after moving each installation. Native C tests use a small independent reference. Cross-language tests cover both the installed system LAPACK configuration and the comparison build linked to Julia's BLAS dispatcher.
+
+When a change affects the algorithm, check the corresponding Julia and C paths with `julia --project=. -t 2 test/c_api.jl`. Follow the [matched Yahoo comparison](../benchmark/README.md#c-and-julia-on-yahoo) before drawing performance conclusions. The C tests are separate from `Pkg.test()` so a Julia user can run the core suite without a C compiler.
+
 ## Building the technical report
 
 The [LaTeX source](recwalk-optimizations.tex) contains its own figures, equations and references. Rebuild the [PDF](../output/pdf/recwalk-optimizations.pdf) from the repository root with a full TeX Live 2026 installation. No Julia installation, external images, dataset or shell escape is needed to typeset it.
@@ -28,7 +35,7 @@ latexmk -pdf -halt-on-error -outdir=tmp/pdfs docs/recwalk-optimizations.tex
 cp tmp/pdfs/recwalk-optimizations.pdf output/pdf/
 ```
 
-When reporting new timings, follow the [benchmark protocol](../benchmark/README.md) and update the hardware, sample counts, comparisons and file identifiers together. Use `git hash-object src/batch.jl src/pagerank.jl benchmark/yahoo.jl` to check the three source identifiers printed in the report.
+When reporting new timings, follow the [benchmark protocol](../benchmark/README.md) and update the hardware, sample counts, comparisons and file identifiers together. Use `git hash-object src/batch.jl src/pagerank.jl benchmark/yahoo.jl` for the Julia benchmark. For the paired comparison, use `git hash-object c/src/model.c c/src/walk.c c/src/solver.c benchmark/compare_c.jl`.
 
 ## Release checks
 

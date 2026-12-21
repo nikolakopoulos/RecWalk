@@ -6,3 +6,5 @@ Manifest-v*.toml
 /examples/data/*
 !/examples/data/README.md
 /tmp/pdfs/
+
+/build-*/

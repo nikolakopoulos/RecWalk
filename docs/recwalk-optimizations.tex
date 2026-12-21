@@ -24,12 +24,12 @@
 \hypersetup{colorlinks=true,linkcolor=Teal,citecolor=Teal,urlcolor=Teal,
  pdftitle={Efficient batch scoring in RecWalk},
  pdfsubject={Sparse K-step propagation and reusable personalized PageRank solves},
- pdfkeywords={RecWalk, recommendation, sparse matrices, PageRank, Julia}}
+ pdfkeywords={RecWalk, recommendation, sparse matrices, PageRank, Julia, C11}}
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\sffamily\bfseries\color{Ink}RecWalk\quad
   {\color{Teal}\small\textls[95]{TECHNICAL REPORT}}}
-\fancyhead[R]{\sffamily\small\color{Slate}Julia implementation\enspace / \enspace December 2026}
+\fancyhead[R]{\sffamily\small\color{Slate}Julia and C11\enspace / \enspace December 2026}
 \fancyfoot[L]{\sffamily\small\color{Slate}Efficient batch scoring in RecWalk}
 \fancyfoot[R]{\sffamily\color{Teal}\bfseries\thepage}
 \renewcommand{\headrule}{\hbox to\headwidth{\color{Rule}\leaders\hrule height .5pt\hfill}}
@@ -74,7 +74,7 @@ the final step to requested items. Personalized PageRank eliminates the user
 variables, factors an item system once and solves it in blocks. On the supplied
 Yahoo split, batching gave a \textbf{5.77-fold speedup} for seven-step scoring over a
 threaded loop of individual queries. All 730,700 sampled scores agreed exactly
-in that comparison.
+in that comparison. Pages 7--9 compare the Julia and C11 implementations.
 
 \blockstart
 \begin{tikzpicture}[x=1pt,y=1pt,font=\sffamily\small,inner sep=0pt]
@@ -455,4 +455,221 @@ julia --project=examples -t 10 benchmark/yahoo.jl all
 \href{https://doi.org/10.1145/3289600.3291016}{RecWalk: Nearly Uncoupled Random Walks for Top-$N$ Recommendation}.
 WSDM 2019, pp.~150--158.
 \href{https://github.com/nikolakopoulos/RecWalk}{RecWalk Julia repository}.\par}
+\newpage
+\section{RecWalk in C and Julia}
+The C11 library exposes the same transition model and scoring equations
+through \code{recwalk.h}. A C application supplies two sparse matrices and
+owns its score buffers. A model owns its graph and a PageRank solver owns
+its factors. Either object can answer concurrent queries with independent
+buffers. The standalone library requires no Julia runtime.
+
+\subsection*{What changes in the implementation?}
+Both paths store $P$ by destination, with sources sorted in each column. In C we also store
+the columns of $P^\top$ at fit time. This lets multiple batches reuse the
+outgoing edges for the first two steps. Julia constructs the transpose
+inside each batch call. Both paths share the middle steps across eight
+queries and compute the final dot products only for requested items.
+
+\blockstart
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small\sffamily,
+  stage/.style={draw=Rule,rounded corners=2pt,minimum height=.85cm,inner sep=2pt},
+  arrow/.style={-{Stealth[length=4pt]},draw=Slate,line width=.55pt}]
+\node[font=\sffamily\small\bfseries,text=Slate] at (2.1,1.12) {Fit once};
+\node[font=\sffamily\small\bfseries,text=Slate] at (8.8,1.12) {Each K-step batch};
+\draw[Rule,densely dashed] (4.28,-1.8) -- (4.28,1.36);
+\foreach \y/\lang in {0.33/Julia,-1.02/C}{
+  \node[anchor=east,font=\small\sffamily\bfseries] at (-.05,\y) {\lang};
+  \node[stage,minimum width=3.52cm] at (11.45,\y) {Steps 3 to 7};
+  \draw[arrow] (8.62,\y)--(9.60,\y);
+}
+\node[stage,minimum width=3.52cm] at (2.1,.33) {Construct $P$};
+\node[stage,minimum width=3.52cm,fill=Pale,draw=Teal] at (2.1,-1.02) {Construct $P$ and $P^\top$};
+\draw[arrow] (3.93,.33)--(4.96,.33);
+\draw[arrow] (3.93,-1.02)--(4.96,-1.02);
+\node[stage,fill=Pale,draw=Teal,minimum width=3.52cm] at (6.8,.33) {Build $P^\top$ and seed};
+\node[stage,fill=white,minimum width=3.52cm] at (6.8,-1.02) {Seed from stored $P^\top$};
+\end{tikzpicture}
+\blockend
+\note{Figure 4.}{Where the transpose enters the seven-step schedule.
+One orientation on Yahoo takes about 13.89 MiB with eight-byte values,
+indices and offsets. Saving the transpose increases the resident graph size.
+The diagram shows work placement, with no time scale.}
+
+The scalar interfaces also differ. Julia applies seven sparse matrix-vector
+products. C scatters the first two steps from reachable nodes and restricts
+the last step to items. A single-user timing therefore compares both the
+implementation language and the amount of work.
+
+\subsection*{Keep the numerical backend fixed}
+The benchmark loads the two verified Yahoo files once. It translates
+one-based Julia indices to zero-based C indices before timing. Julia calls
+the C entry points directly. The comparison build links the C factorization
+and solve to the same 64-bit LAPACK interface and OpenBLAS instance as Julia.
+The ordinary macOS build uses Accelerate. Its performance can differ.
+
+We compare transition structures and values before scoring. Every
+candidate batch must agree within $10^{-12}$ in absolute error and preserve
+all target ranks, including ties and misses. Each solver construction is
+checked with a full-catalog solve for user one. A separate sparse iteration
+checks the first 16 users against the reusable C factors.
+
+\subsection*{Reproduce the paired measurements}
+After \code{julia examples/setup.jl}, run both configurations from the repository
+root with a C11 compiler on the executable search path.
+\begin{Verbatim}[fontsize=\footnotesize]
+export RECWALK_SAMPLES=6
+RECWALK_BLAS_THREADS=1 julia --startup-file=no --project=examples -t 1 benchmark/compare_c.jl all
+RECWALK_BLAS_THREADS=4 julia --startup-file=no --project=examples -t 10 benchmark/compare_c.jl all
+\end{Verbatim}
+\where{See \code{c/README.md} for the native build and
+\code{benchmark/README.md} for the protocol and raw samples.}
+
+\newpage
+\section{Timings on the full Yahoo split}
+We measured six pairs per operation after one warm-up pair, alternating
+which language ran first. Each time includes output allocation. We excluded
+compilation, loading, input conversion, explicit garbage collection,
+validation and cleanup. The host was a 10-core Apple M4 with 16 GiB of
+memory, macOS 27.2.1, Julia 1.12.6 and Apple Clang 21.0.0. We used
+\code{-O3 -ffp-contract=off} for C.
+
+\blockstart
+\tablefont
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{\textbf{Serial}} & \multicolumn{3}{c}{\textbf{Parallel}}\\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+\textbf{Operation} & Julia & C & Julia/C & Julia & C & Julia/C\\
+\midrule
+Model fit (ms) & 11.447 & 9.361 & 1.223 & 10.532 & 8.847 & 1.190\\
+K-step, user 1 (ms) & 6.801 & 4.440 & 1.532 & 6.407 & 4.099 & 1.563\\
+Iterative PageRank, user 1 (ms) & 64.923 & 63.885 & 1.016 & 64.531 & 61.681 & 1.046\\
+\midrule
+K-step, all users (s) & 6.760 & 6.591 & 1.026 & 3.137 & 2.841 & 1.104\\
+PageRank factorization (s) & 1.118 & 1.120 & 0.999 & 0.768 & 0.643 & 1.195\\
+PageRank, reused factors (s) & 5.956 & 5.990 & 0.994 & 2.709 & 2.673 & 1.013\\
+\bottomrule
+\end{tabular*}
+\blockend
+\note{Table 3.}{Median elapsed times. Serial uses one worker and one BLAS thread.
+Parallel uses ten workers for batched walks and four BLAS threads for dense
+linear algebra. Fit and both scalar paths remain serial in both configurations.
+Each ratio divides the unrounded Julia median by the C median.}
+
+\subsection*{How much did the paired results vary?}
+\blockstart
+\begin{tikzpicture}[x=.97cm,y=.84cm,font=\small\sffamily]
+\foreach \y/\labeltext in {3/K-step (1 worker),2/K-step (10 workers),1/PageRank (1 BLAS thread),0/PageRank (4 BLAS threads)} {
+  \node[anchor=east] at (-.22,\y) {\labeltext};
+  \draw[Rule,thin] (0,\y)--(11,\y);
+}
+\foreach \v/\x in {0.95/0,1.00/2.2,1.05/4.4,1.10/6.6,1.15/8.8,1.20/11}{
+  \node[anchor=north,text=Slate] at (\x,-.48) {\v};
+}
+\draw[Rust,densely dashed] (2.2,-.43)--(2.2,3.48);
+\node[text=Rust,anchor=south] at (2.2,3.5) {Equal times};
+\node[anchor=south west,text=Slate] at (4.2,3.5) {Julia time / C time per pair};
+\foreach \r [count=\i] in {1.0123,1.0334,1.044,1.0052,1.0439,0.9966} {
+  \fill[Teal] ({(\r-0.95)*44},{3 + 0.093*(\i-3.5)}) circle[radius=2.05pt];
+}
+\foreach \r [count=\i] in {0.974,1.1576,1.0429,1.1802,1.0815,1.1296} {
+  \fill[Teal] ({(\r-0.95)*44},{2 + 0.093*(\i-3.5)}) circle[radius=2.05pt];
+}
+\foreach \r [count=\i] in {0.9914,0.9933,1.0022,0.9873,0.9976,1.0193} {
+  \fill[Slate] ({(\r-0.95)*44},{1 + 0.093*(\i-3.5)}) circle[radius=2.05pt];
+}
+\foreach \r [count=\i] in {1.0359,1.0257,1.0041,1.0017,0.9701,1.1274} {
+  \fill[Slate] ({(\r-0.95)*44},{0 + 0.093*(\i-3.5)}) circle[radius=2.05pt];
+}
+\end{tikzpicture}
+\blockend
+\note{Figure 5.}{Each dot represents one pair of full batches. Vertical offsets separate observations.
+Dots to the right of the dashed line favor C. PageRank uses existing factors.}
+
+C finished the seven-step batch first in five of six pairs at each worker
+count. Median time fell by 2.5\% with one worker and 9.4\% with ten. For
+user one, the scalar walk saved roughly a third of the time. Its sparse
+start depends on the user's neighborhood. A single example cannot
+establish the typical saving for individual queries.
+
+PageRank scoring medians differed by less than 1.4\% in both configurations.
+Both paths use the same dense solve. Setup was more variable, with
+Julia/C ratios from 0.83 to 1.24 at four BLAS threads. Six pairs on one
+machine give limited evidence for a consistent advantage in factorization.
+
+\lbl{Agreement.} Both methods matched exactly on 730,700 candidate scores
+and all 7,307 target ranks in every timed pair. The separate comparison
+with sparse PageRank iteration had maximum absolute error below
+$5.02\times10^{-16}$ and no rank changes.
+
+\where{The measured C sources \code{model.c}, \code{walk.c} and \code{solver.c}
+have Git blob IDs \code{10eba516}, \code{def613f4} and \code{e4623a2a}.
+The comparison driver is \code{76ecd553}.}
+\newpage
+\section{How much does the backend matter?}
+On this Mac, CMake links C to Accelerate and Julia defaults to OpenBLAS.
+Comparing those builds changes two variables. To isolate the effect of the
+numerical library, we repeated the Yahoo experiment with both paths using
+Accelerate.
+
+\blockstart
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small\sffamily]
+\node[anchor=west,font=\sffamily\bfseries] at (0,4.92) {Time to score all 7,307 users with existing factors};
+\fill[Slate] (0,4.35) rectangle ++(.35,.22);
+\node[anchor=west] at (.45,4.46) {Julia};
+\fill[Teal] (2.1,4.35) rectangle ++(.35,.22);
+\node[anchor=west] at (2.55,4.46) {C};
+\foreach \x/\tick in {4.6/0,7.7/1,10.8/2,13.9/3}{
+  \draw[Rule,thin] (\x,.2)--(\x,4.02);
+  \node[text=Slate,anchor=north] at (\x,.18) {\tick\,s};
+}
+\foreach \y/\labeltext/\jt/\ct in {3.47/OpenBLAS for both/2.709/2.673,2.14/Native builds/2.842/0.978,0.81/Accelerate for both/0.873/0.875}{
+  \node[anchor=west] at (0,\y) {\labeltext};
+  \fill[Slate] (4.6,{\y+.04}) rectangle ++({3.1*\jt},.39);
+  \fill[Teal] (4.6,{\y-.43}) rectangle ++({3.1*\ct},.39);
+  \node[white,anchor=east,font=\small\sffamily\bfseries] at ({4.6+3.1*\jt},{\y+.235}) {\jt};
+  \node[white,anchor=east,font=\small\sffamily\bfseries] at ({4.6+3.1*\ct},{\y-.235}) {\ct};
+}
+\end{tikzpicture}
+\blockend
+\note{Figure 6.}{Median seconds over six pairs per group. The middle group compares C with Accelerate
+against Julia with OpenBLAS. The outer groups match the LAPACK backend in each pair.}
+
+\subsection*{Separate setup from the solve}
+\blockstart
+\tablefont
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrr@{}}
+\toprule
+\multicolumn{2}{l}{\textbf{LAPACK library}} & \multicolumn{2}{c}{\textbf{Factorization (s)}} & \multicolumn{2}{c}{\textbf{Scoring (s)}}\\
+\cmidrule(lr){1-2}\cmidrule(lr){3-4}\cmidrule(l){5-6}
+Julia & C & Julia & C & Julia & C\\
+\midrule
+OpenBLAS & OpenBLAS & 0.768 & 0.643 & 2.709 & 2.673\\
+OpenBLAS & Accelerate & 0.676 & 0.388 & 2.842 & 0.978\\
+Accelerate & Accelerate & 0.409 & 0.388 & 0.873 & 0.875\\
+\bottomrule
+\end{tabular*}
+\blockend
+\note{Table 4.}{The first row repeats the parallel configuration in Table~3.
+The other rows request four Accelerate threads before startup. Actual parallelism
+inside Accelerate can vary. The standalone C build uses 32-bit LAPACK integers,
+while the two matched configurations use 64-bit integers.}
+
+The native builds suggest a 2.91-fold advantage for C. With Accelerate
+on both sides, the medians differ by just 0.21\%. Julia's scoring time
+fell from 2.709 to 0.873 seconds across the two matched sessions.
+For repeated PageRank solves on this machine, try Accelerate first.
+
+\subsection*{How to verify the backend}
+The optional macOS driver loads AppleAccelerate.jl 0.9.0 in a separate
+environment. OpenBLAS still appears as a fallback in the dispatcher.
+The driver therefore checks which library handles the two actual calls,
+\code{dgetrf} for the factorization and \code{dgetrs} for each solve.
+
+\lbl{Agreement.} Both matched configurations gave identical candidate
+scores. In the mixed comparison, the largest absolute difference was
+below $7.03\times10^{-18}$. All 7,307 ranks agreed in every pair.
+
+\where{See \code{benchmark/README.md} for commands to run
+\code{benchmark/accelerate.jl} (Git blob \code{2f639738}).}
 \end{document}

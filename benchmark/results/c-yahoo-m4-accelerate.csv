@@ -1,0 +1,50 @@
+# AppleAccelerate.jl 0.9.0 | VECLIB_MAXIMUM_THREADS=4 requested
+# dgetrf_ ILP64 via /System/Library/Frameworks/Accelerate.framework/Accelerate
+# dgetrs_ ILP64 via /System/Library/Frameworks/Accelerate.framework/Accelerate
+# Julia 1.12.6 | Darwin aarch64 | CPU=apple-m4 | workers=10 | BLAS=LBTConfig([ILP64] libopenblas64_.dylib, [LP64] Accelerate, [ILP64] Accelerate) | BLAS threads=4
+# Apple clang version 21.0.0 (clang-2100.5.3.3) | -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -fPIC -ffp-contract=off -DRW_LAPACK64 -pthread -dynamiclib
+# users=7307 items=3312 interactions=397438 transitions=904758 candidates=100 alpha=0.005 k=7 eta=0.7 blocksize=256
+operation,requests,sample,first,julia_seconds,c_seconds,max_abs_error,ranks_checked
+fit,0,1,julia,0.010603042,0.009284542,0.0,0
+fit,0,2,c,0.010489041000000001,0.00898025,0.0,0
+fit,0,3,julia,0.010326875000000001,0.008749042,0.0,0
+fit,0,4,c,0.011301417000000001,0.008750250000000001,0.0,0
+fit,0,5,julia,0.010102417,0.008902167,0.0,0
+fit,0,6,c,0.011822459,0.009914791000000001,0.0,0
+# fit                  julia=0.010546042 c=0.008941209 ratio=1.1795
+kstep_scalar,1,1,julia,0.0070393750000000005,0.004077417,0.0,0
+kstep_scalar,1,2,c,0.006385375,0.0041366250000000005,0.0,0
+kstep_scalar,1,3,julia,0.00647625,0.004115917,0.0,0
+kstep_scalar,1,4,c,0.0063516250000000005,0.0041195,0.0,0
+kstep_scalar,1,5,julia,0.006342834,0.004642833,0.0,0
+kstep_scalar,1,6,c,0.006456708,0.004151333,0.0,0
+# kstep_scalar         julia=0.006421042 c=0.004128062 ratio=1.5555
+pagerank_iterative,1,1,julia,0.062979042,0.061499500000000006,0.0,0
+pagerank_iterative,1,2,c,0.062921667,0.060985458000000006,0.0,0
+pagerank_iterative,1,3,julia,0.063857542,0.061637834,0.0,0
+pagerank_iterative,1,4,c,0.063064333,0.061860500000000006,0.0,0
+pagerank_iterative,1,5,julia,0.063219958,0.061350625000000006,0.0,0
+pagerank_iterative,1,6,c,0.062785084,0.061655083000000006,0.0,0
+# pagerank_iterative   julia=0.063021688 c=0.061568667 ratio=1.0236
+kstep_batch,7307,1,julia,3.128859958,2.8014932910000003,0.0,7307
+kstep_batch,7307,2,c,2.9485600830000003,2.85624375,0.0,7307
+kstep_batch,7307,3,julia,3.216365417,2.787003125,0.0,7307
+kstep_batch,7307,4,c,2.889942125,2.787160875,0.0,7307
+kstep_batch,7307,5,julia,2.9245169580000003,3.117493042,0.0,7307
+kstep_batch,7307,6,c,2.887690708,2.786099208,0.0,7307
+# kstep_batch          julia=2.936538521 c=2.794327083 ratio=1.0509
+pagerank_setup,0,1,julia,0.46947995800000003,0.415442833,0.0,0
+pagerank_setup,0,2,c,0.385644125,0.36075975000000005,0.0,0
+pagerank_setup,0,3,julia,0.375144709,0.393808166,0.0,0
+pagerank_setup,0,4,c,0.432138458,0.400280958,0.0,0
+pagerank_setup,0,5,julia,0.4528145,0.383145292,0.0,0
+pagerank_setup,0,6,c,0.37030591700000004,0.35785158300000003,0.0,0
+# pagerank_setup       julia=0.408891292 c=0.388476729 ratio=1.0526
+pagerank_batch,7307,1,julia,0.7642246250000001,0.7669155000000001,0.0,7307
+pagerank_batch,7307,2,c,0.8282017500000001,0.8554695000000001,0.0,7307
+pagerank_batch,7307,3,julia,0.8987190420000001,1.0245721250000002,0.0,7307
+pagerank_batch,7307,4,c,1.012422125,0.919527584,0.0,7307
+pagerank_batch,7307,5,julia,1.1727834590000001,0.871183667,0.0,7307
+pagerank_batch,7307,6,c,0.8482512080000001,0.879488708,0.0,7307
+# pagerank_batch       julia=0.873485125 c=0.875336188 ratio=0.9979
+# sparse PageRank reference users=16 max_abs_error=5.016688155385154e-16

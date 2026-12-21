@@ -1,0 +1,70 @@
+name: RecWalk C
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+env:
+  OPENBLAS_NUM_THREADS: 1
+  VECLIB_MAXIMUM_THREADS: 1
+  JULIA_LOAD_PATH: "@:@stdlib"
+
+jobs:
+  native:
+    name: C11 / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenBLAS
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
+      - name: Test both library types and relocated installations
+        run: |
+          for shared in ON OFF; do
+            dir=build-c-$shared
+            cmake -S c -B "$dir" -DBUILD_SHARED_LIBS="$shared" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_FLAGS="-Wall -Wextra -Wpedantic"
+            cmake --build "$dir" --parallel 2
+            ctest --test-dir "$dir" --output-on-failure --no-tests=error
+            cmake --install "$dir" --prefix "$RUNNER_TEMP/initial"
+            mv "$RUNNER_TEMP/initial" "$RUNNER_TEMP/installed-$shared"
+            cmake -S c/tests/consumer -B "$dir/consumer" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/installed-$shared"
+            cmake --build "$dir/consumer"
+            ctest --test-dir "$dir/consumer" --output-on-failure --no-tests=error
+          done
+      - name: Check memory and undefined behavior
+        if: runner.os == 'Linux'
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          cmake -S c -B build-sanitized -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined"
+          cmake --build build-sanitized --parallel 2
+          ctest --test-dir build-sanitized --output-on-failure --no-tests=error
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - name: Compare the standalone library against Julia
+        run: |
+          julia --project=. -e 'using Pkg; Pkg.instantiate()'
+          export RECWALK_C_LIBRARY="$PWD/build-c-ON/librecwalk.$(julia -e 'using Libdl; print(Libdl.dlext)')"
+          julia --project=. -t 2 test/c_api.jl
+
+  parity:
+    name: Matched BLAS / Yahoo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v2
+      - run: julia examples/setup.jl
+      - run: julia --project=examples -t 2 test/c_api.jl
+      - name: Check the full graph and a partial final batch
+        env:
+          RECWALK_SAMPLES: '1'
+        run: julia --project=examples -t 2 benchmark/compare_c.jl 19
